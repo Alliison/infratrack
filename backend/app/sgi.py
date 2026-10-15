@@ -7,11 +7,10 @@ Espelha o fluxo que o `impacto-notification-service` já roda em produção:
 
 Três diferenças deliberadas em relação a esse serviço:
 
-1. **A credencial não vem do `.env`.** Quem habilita é o usuário, pela tela de
-   configuração no celular, e usuário/senha ficam **só em RAM** — mesma política
-   da senha do FullTrack (ver `sessions.FulltrackAuth`). Restart do backend
-   derruba o SGI junto com a sessão da TV, e é preciso habilitar de novo. O
-   preço é conhecido; a alternativa seria gravar senha em disco.
+1. **Há uma conta padrão, e a tela pode trocá-la.** A conta padrão fica em
+   `config.py` (SGI_DEFAULT_*) e o app conecta sozinho com ela no startup (ver
+   `enable_default`). Pela tela de configuração o usuário pode conectar com
+   outra conta, voltar à padrão ou desabilitar.
 
 2. **A renovação é proativa** quando o token traz `exp`: o health check renova
    na última hora de vida em vez de esperar o 401. Sem `exp` no JWT, cai no modo
@@ -76,6 +75,7 @@ class SgiState:
     password: str                      # só em RAM, para o re-login automático
     totp_secret: Optional[str] = None  # chave do 2FA (base32), se o usuário tiver
     last_totp_step: int = -1           # janela de 30 s do último código usado
+    is_default: bool = False           # conta padrão do config.py (não vai para o disco)
     token: str = ""
     expires_at: Optional[float] = None  # do claim `exp`; None = JWT sem validade legível
     obtained_at: float = field(default_factory=time.time)
@@ -228,7 +228,8 @@ async def _me_ok(token: str) -> Optional[bool]:
     return None
 
 
-async def enable(username: str, password: str, totp_secret: Optional[str] = None) -> dict:
+async def enable(username: str, password: str, totp_secret: Optional[str] = None,
+                 is_default: bool = False) -> dict:
     """Habilita o SGI: faz login (com 2FA, se houver chave) e guarda a credencial."""
     global _state
     secret = None
@@ -237,7 +238,12 @@ async def enable(username: str, password: str, totp_secret: Optional[str] = None
             secret = totp.clean_secret(totp_secret)
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError("Chave do 2FA inválida (esperado o texto base32 do QR).") from exc
-    st = SgiState(username=username, password=password, totp_secret=secret)
+    # Mesma credencial da padrão (digitada na tela ou restaurada do disco) conta
+    # como padrão: a tela não deve oferecer "voltar" para a conta que já está.
+    is_default = is_default or (has_default() and username == settings.sgi_username
+                                and password == settings.sgi_password)
+    st = SgiState(username=username, password=password, totp_secret=secret,
+                  is_default=is_default)
     token, exp = await _login(username, password, secret, st)
     st.token, st.expires_at, st.obtained_at, st.last_check_at = token, exp, time.time(), time.time()
     _state = st
@@ -259,9 +265,11 @@ def status() -> dict:
     """Estado para a tela. Nunca inclui senha nem o token."""
     s = _state
     if not s:
-        return {"enabled": False}
+        return {"enabled": False, "default_available": has_default()}
     return {
         "enabled": True,
+        "default_available": has_default(),
+        "is_default": s.is_default,
         "username": s.username,
         # None quando o JWT não traz `exp` — a tela avisa que o modo é reativo.
         "expires_in": None if s.expires_at is None else max(0, int(s.expires_at - time.time())),
@@ -571,22 +579,32 @@ async def fetch_teams() -> list[dict]:
     return [{"id": t.get("id"), "name": t.get("name")} for t in equipes if t.get("id")]
 
 
-async def autoenable_from_env() -> None:
-    """Reconecta o SGI no startup quando há credencial no ambiente (só dev).
+def has_default() -> bool:
+    return bool(settings.sgi_username and settings.sgi_password)
 
-    Sem isto, cada reload do uvicorn exige refazer o login pela tela — o que
-    torna o ciclo de desenvolvimento inviável. Em produção as variáveis ficam
-    vazias e esta função não faz nada, preservando a política de credencial
-    apenas em RAM, digitada pelo usuário.
+
+async def enable_default() -> dict:
+    """Conecta com a conta padrão (config.py / .env)."""
+    if not has_default():
+        raise RuntimeError("Não há conta padrão do SGI configurada.")
+    return await enable(settings.sgi_username, settings.sgi_password,
+                        settings.sgi_totp_secret or None, is_default=True)
+
+
+async def autoenable_default() -> None:
+    """No startup: conecta com a conta padrão se nada estiver conectado.
+
+    Roda DEPOIS do `persist.restore()`, então a conta que o usuário escolheu na
+    tela tem precedência sobre a padrão.
     """
     logger.info("SGI base_url em uso: %s", settings.sgi_base_url)
-    if is_enabled() or not (settings.sgi_username and settings.sgi_password):
+    if is_enabled() or not has_default():
         return
     try:
-        await enable(settings.sgi_username, settings.sgi_password)
-        logger.info("SGI reconectado pelo ambiente (modo dev).")
-    except Exception as exc:  # noqa: BLE001 — credencial de dev errada não derruba o app
-        logger.warning("SGI: auto-conexão pelo ambiente falhou: %s", exc)
+        await enable_default()
+        logger.info("SGI conectado com a conta padrão.")
+    except Exception as exc:  # noqa: BLE001 — credencial errada não derruba o app
+        logger.warning("SGI: conexão com a conta padrão falhou: %s", exc)
 
 
 async def health_loop() -> None:

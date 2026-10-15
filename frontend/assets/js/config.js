@@ -131,14 +131,17 @@ function liberarOpcoesSgi(enabled) {
   $("cf-sgi-off").hidden = enabled;
 }
 
-function mostrarSgi({ enabled, username, expires_in, proactive_refresh, last_error }, jaHabilitou) {
+function mostrarSgi({ enabled, username, expires_in, proactive_refresh, last_error,
+                     default_available, is_default }, jaHabilitou) {
   liberarOpcoesSgi(enabled);
   $("sgi-enable").hidden = enabled;
   $("sgi-form").hidden = true;
   $("sgi-on").hidden = !enabled;
+  $("sgi-default").hidden = !default_available;
+  $("sgi-back-default").hidden = !default_available || is_default;
 
   if (enabled) {
-    const partes = [`Conectado como ${username}`];
+    const partes = [`Conectado como ${username}${is_default ? " (conta padrão)" : ""}`];
     if (expires_in != null) {
       partes.push(`token expira em ${(expires_in / 3600).toFixed(1)}h (renova sozinho na última hora)`);
     } else {
@@ -177,11 +180,42 @@ async function initSgi(cfg) {
     $("sgi-user").focus();
   });
 
-  $("sgi-cancel").addEventListener("click", () => {
-    $("sgi-form").hidden = true;
-    $("sgi-enable").hidden = false;
+  /* Trocar de conta não desconecta a atual: ela só é substituída quando a nova
+     conectar. Cancelar volta para o que estava. */
+  $("sgi-switch").addEventListener("click", () => {
+    $("sgi-on").hidden = true;
+    $("sgi-form").hidden = false;
+    sgiMsg("");
+    $("sgi-user").focus();
+  });
+
+  async function usarPadrao(botao) {
+    botao.disabled = true;
+    sgiMsg("Conectando com a conta padrão…");
+    try {
+      const r = await fetch("/api/sgi/enable-default", {
+        method: "POST", headers: { Authorization: `Bearer ${token}` },
+      });
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.detail || "Falha ao conectar.");
+      mostrarSgi(body, true);
+      sgiMsg("SGI conectado com a conta padrão.", "msg ok");
+      carregarEquipes();
+    } catch (e) {
+      sgiMsg(e.message, "msg err");
+    } finally {
+      botao.disabled = false;
+    }
+  }
+  $("sgi-default").addEventListener("click", () => usarPadrao($("sgi-default")));
+  $("sgi-back-default").addEventListener("click", () => usarPadrao($("sgi-back-default")));
+
+  $("sgi-cancel").addEventListener("click", async () => {
     $("sgi-pass").value = ""; $("sgi-totp").value = "";
     sgiMsg("");
+    if ((await carregarSgi(false)).enabled) return;
+    $("sgi-form").hidden = true;
+    $("sgi-enable").hidden = false;
   });
 
   $("sgi-connect").addEventListener("click", async () => {

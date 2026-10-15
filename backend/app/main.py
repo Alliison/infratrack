@@ -27,8 +27,9 @@ async def lifespan(_: FastAPI):
     Roda mesmo com o SGI desabilitado: o loop checa `is_enabled()` a cada ciclo,
     entao habilitar pela tela nao precisa reiniciar nada.
     """
-    await sgi.autoenable_from_env()
     await persist.restore()
+    if not storage.load_config().sgi_disabled:
+        await sgi.autoenable_default()
     task = asyncio.create_task(sgi.health_loop())
     save_task = asyncio.create_task(persist.save_loop())
     try:
@@ -479,7 +480,20 @@ async def sgi_enable(body: SgiEnableRequest, session: AppSession = Depends(curre
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     cfg = storage.load_config()
-    cfg.sgi_enabled = True
+    cfg.sgi_enabled, cfg.sgi_disabled = True, False
+    storage.save_config(cfg)
+    return st
+
+
+@app.post("/api/sgi/enable-default")
+async def sgi_enable_default(session: AppSession = Depends(current_session)):
+    """Conecta (ou volta) à conta padrão do SGI, definida em config.py."""
+    try:
+        st = await sgi.enable_default()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cfg = storage.load_config()
+    cfg.sgi_enabled, cfg.sgi_disabled = True, False
     storage.save_config(cfg)
     return st
 
@@ -488,7 +502,7 @@ async def sgi_enable(body: SgiEnableRequest, session: AppSession = Depends(curre
 async def sgi_disable(session: AppSession = Depends(current_session)):
     st = await sgi.disable()
     cfg = storage.load_config()
-    cfg.sgi_enabled = False
+    cfg.sgi_enabled, cfg.sgi_disabled = False, True
     storage.save_config(cfg)
     return st
 

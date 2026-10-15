@@ -1,6 +1,13 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+# Conta padrão do SGI (ver `sgi_username` em Settings). Vazio = sem padrão: o
+# SGI só conecta quando alguém habilitar pela tela.
+SGI_DEFAULT_USERNAME = "qa@impactotelecom.com"
+SGI_DEFAULT_PASSWORD = "@Alison2004"
+SGI_DEFAULT_TOTP_SECRET = ""   # só se a conta tiver 2FA
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="TRACKINFRA_", env_file=".env", extra="ignore")
 
@@ -22,16 +29,14 @@ class Settings(BaseSettings):
     controller_token_ttl: int = 7 * 24 * 3600
 
     # --- SGI (origem da tela secundária) ---
-    # Sem usuário/senha aqui de propósito: quem habilita é o usuário, na tela de
-    # configuração, e a credencial fica só em RAM (ver sgi.py).
     sgi_base_url: str = "https://sgi.impactotelecom.com"
-    # ⚠️ SÓ PARA DESENVOLVIMENTO. Em produção ficam VAZIOS: lá quem habilita é o
-    # usuário, pela tela, e a credencial vive só em RAM. Aqui existem porque o
-    # `--reload` do uvicorn reinicia o processo a cada edição e derrubaria o SGI
-    # a cada linha mexida — inviabilizando testar. Preenchidos, o app reconecta
-    # sozinho no startup. O `.env.dev` é gitignored.
-    sgi_username: str = ""
-    sgi_password: str = ""
+    # Conta PADRÃO do painel: o SGI conecta sozinho com ela no startup, a menos
+    # que o usuário tenha trocado de conta (ou desabilitado) pela tela. Os
+    # valores ficam em SGI_DEFAULT_* no topo deste arquivo; o `.env` ainda pode
+    # sobrescrever. `sgi_totp_secret` é a chave base32 do 2FA, só se houver.
+    sgi_username: str = SGI_DEFAULT_USERNAME
+    sgi_password: str = SGI_DEFAULT_PASSWORD
+    sgi_totp_secret: str = SGI_DEFAULT_TOTP_SECRET
     # Margem para renovar o token ANTES de ele expirar (segundos). 3600 = renova
     # na última hora de vida, quando o JWT traz `exp`.
     sgi_refresh_margin: int = 3600

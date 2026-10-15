@@ -88,6 +88,8 @@ class MosaicConfig(BaseModel):
     # True mas o SGI está desligado, e a tela usa isso para pedir o login de novo
     # em vez de fingir que está tudo certo.
     sgi_enabled: bool = False
+    # Desabilitado pela tela: aí a conta padrão NÃO reconecta sozinha no startup.
+    sgi_disabled: bool = False
     sgi_team: Optional[str] = None   # equipe escolhida; None = sem filtro
     # Tipos de OS escolhidos na tela. None = ainda não mexeu nisso pelo celular
     # (usa o padrão do ambiente, `settings.sgi_types`); lista vazia = "todos os

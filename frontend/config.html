@@ -80,6 +80,7 @@
           <p class="hint">O texto que aparece junto ao QR ao cadastrar o 2FA no SGI (ou o link otpauth://). O painel gera os códigos sozinho. Fica salva no servidor, junto com a senha.</p>
         </div>
         <button class="primary" id="sgi-connect" type="button">Conectar ao SGI</button>
+        <button class="secondary" id="sgi-default" type="button" hidden>Usar conta padrão</button>
         <button class="secondary" id="sgi-cancel" type="button">Cancelar</button>
       </div>
 
@@ -100,6 +101,8 @@
           <p class="hint">Nenhum marcado = todos os tipos.</p>
         </div>
         <button class="secondary" id="sgi-test" type="button">Testar consulta de hoje</button>
+        <button class="secondary" id="sgi-switch" type="button">Usar outra conta</button>
+        <button class="secondary" id="sgi-back-default" type="button" hidden>Voltar à conta padrão</button>
         <button class="secondary" id="sgi-disable" type="button">Desabilitar SGI</button>
         <pre class="raw" id="sgi-out" hidden></pre>
       </div>

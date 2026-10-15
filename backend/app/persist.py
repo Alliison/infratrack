@@ -47,7 +47,7 @@ def _snapshot() -> dict:
     st = sgi._state
     return {"version": 2, "accounts": accounts, "grants": grants,
             "sgi": ({"username": st.username, "password": st.password,
-             "totp_secret": st.totp_secret} if st else None)}
+             "totp_secret": st.totp_secret} if st and not st.is_default else None)}
 
 
 _last = ""
