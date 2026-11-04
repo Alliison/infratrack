@@ -87,6 +87,12 @@ class SgiState:
 _state: Optional[SgiState] = None
 MIN_RELOGIN_S = 30      # piso entre dois logins forçados (401 em rajada)
 
+# Credencial do startup que não conectou por falha de REDE (ex.: VM subindo antes
+# do DNS). `reconnect_loop` insiste nela até conectar; enable/disable pela tela
+# cancelam. Tupla: (username, password, totp_secret, is_default).
+_pending: Optional[tuple] = None
+RETRY_MIN_S, RETRY_MAX_S = 5, 300
+
 
 def _base() -> str:
     return settings.sgi_base_url.rstrip("/")
@@ -110,6 +116,13 @@ def _decode_exp(token: str) -> Optional[float]:
 
 class TwoFactorRequired(RuntimeError):
     """Login pediu 2FA e não há chave configurada (ou o código foi recusado)."""
+
+
+class SgiUnreachable(RuntimeError):
+    """Falha transitória (rede, DNS, HTTP 5xx): vale tentar de novo.
+
+    Credencial recusada NÃO entra aqui — repetir login errado arrisca bloquear a conta.
+    """
 
 
 _JSON_HEADERS = {"accept": "application/json"}
@@ -141,6 +154,8 @@ async def _login(username: str, password: str, totp_secret: Optional[str] = None
             r = await client.post(f"{_base()}/{LOGIN_PATH}", data=data, headers=headers)
             if r.status_code in (400, 401, 403):
                 raise RuntimeError("Usuário ou senha do SGI incorretos.")
+            if r.status_code >= 500:
+                raise SgiUnreachable(f"SGI fora do ar (HTTP {r.status_code}).")
             if r.is_error:
                 raise RuntimeError(f"SGI recusou o login (HTTP {r.status_code}).")
             body = r.json()
@@ -169,7 +184,7 @@ async def _login(username: str, password: str, totp_secret: Optional[str] = None
     except RuntimeError:
         raise
     except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(f"SGI inacessível: {exc}") from exc
+        raise SgiUnreachable(f"SGI inacessível: {exc}") from exc
 
     if r2.status_code in (400, 401, 403, 422):
         raise TwoFactorRequired(
@@ -231,7 +246,7 @@ async def _me_ok(token: str) -> Optional[bool]:
 async def enable(username: str, password: str, totp_secret: Optional[str] = None,
                  is_default: bool = False) -> dict:
     """Habilita o SGI: faz login (com 2FA, se houver chave) e guarda a credencial."""
-    global _state
+    global _state, _pending
     secret = None
     if totp_secret and totp_secret.strip():
         try:
@@ -246,7 +261,7 @@ async def enable(username: str, password: str, totp_secret: Optional[str] = None
                   is_default=is_default)
     token, exp = await _login(username, password, secret, st)
     st.token, st.expires_at, st.obtained_at, st.last_check_at = token, exp, time.time(), time.time()
-    _state = st
+    _state, _pending = st, None
     logger.info("SGI habilitado para %s (exp %s)", username,
                 "ausente" if exp is None else f"em {(exp - time.time()) / 3600:.1f}h")
     # Confere o contrato na spec assim que há token: melhor descobrir agora que na TV.
@@ -255,8 +270,8 @@ async def enable(username: str, password: str, totp_secret: Optional[str] = None
 
 
 async def disable() -> dict:
-    global _state
-    _state = None
+    global _state, _pending
+    _state, _pending = None, None
     logger.info("SGI desabilitado; credencial descartada da memória.")
     return status()
 
@@ -598,13 +613,56 @@ async def autoenable_default() -> None:
     tela tem precedência sobre a padrão.
     """
     logger.info("SGI base_url em uso: %s", settings.sgi_base_url)
-    if is_enabled() or not has_default():
+    # `_pending` = a conta salva não conectou por rede: insistir nela, não
+    # trocar pela padrão (o save seguinte apagaria a escolha do usuário).
+    if is_enabled() or _pending or not has_default():
         return
     try:
         await enable_default()
         logger.info("SGI conectado com a conta padrão.")
     except Exception as exc:  # noqa: BLE001 — credencial errada não derruba o app
         logger.warning("SGI: conexão com a conta padrão falhou: %s", exc)
+        if isinstance(exc, SgiUnreachable):
+            set_pending(settings.sgi_username, settings.sgi_password,
+                        settings.sgi_totp_secret or None, is_default=True)
+
+
+def set_pending(username: str, password: str, totp_secret: Optional[str] = None,
+                is_default: bool = False) -> None:
+    global _pending
+    _pending = (username, password, totp_secret, is_default)
+    logger.warning("SGI: vou tentar reconectar %s sozinho.", username)
+
+
+def pending_credential() -> Optional[tuple]:
+    return _pending
+
+
+async def reconnect_loop() -> None:
+    """Refaz a conexão do startup que caiu por rede, com backoff até RETRY_MAX_S.
+
+    Sem isto um reboot com o DNS ainda subindo deixava o SGI desligado até
+    alguém clicar na tela: o health_loop só cuida de quem JÁ está conectado.
+    """
+    global _pending
+    delay = RETRY_MIN_S
+    while True:
+        await asyncio.sleep(delay)
+        p = _pending
+        if not p or is_enabled():
+            delay = RETRY_MIN_S
+            continue
+        try:
+            await enable(*p[:3], is_default=p[3])
+            logger.warning("SGI reconectado (%s) após falha de rede no startup.", p[0])
+            delay = RETRY_MIN_S
+        except SgiUnreachable as exc:
+            delay = min(delay * 2, RETRY_MAX_S)
+            logger.warning("SGI: reconexão falhou (%s); nova tentativa em %ds.", exc, delay)
+        except Exception as exc:  # noqa: BLE001 — credencial recusada: parar de insistir
+            if _pending is p:
+                _pending = None
+            logger.warning("SGI: reconexão desistiu, credencial recusada: %s", exc)
 
 
 async def health_loop() -> None:

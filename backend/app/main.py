@@ -31,12 +31,13 @@ async def lifespan(_: FastAPI):
     if not storage.load_config().sgi_disabled:
         await sgi.autoenable_default()
     task = asyncio.create_task(sgi.health_loop())
+    retry_task = asyncio.create_task(sgi.reconnect_loop())
     save_task = asyncio.create_task(persist.save_loop())
     try:
         yield
     finally:
         persist.save(force=True)
-        for t in (task, save_task):
+        for t in (task, retry_task, save_task):
             t.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await t

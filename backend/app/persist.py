@@ -45,9 +45,15 @@ def _snapshot() -> dict:
                "created_at": g.created_at, "idle_ttl": g.idle_ttl}
               for g in store._app.values()]
     st = sgi._state
+    if st:
+        saved = None if st.is_default else (st.username, st.password, st.totp_secret)
+    else:
+        # Conta salva aguardando reconexão (rede caída no boot) continua no disco.
+        p = sgi.pending_credential()
+        saved = p[:3] if p and not p[3] else None
     return {"version": 2, "accounts": accounts, "grants": grants,
-            "sgi": ({"username": st.username, "password": st.password,
-             "totp_secret": st.totp_secret} if st and not st.is_default else None)}
+            "sgi": ({"username": saved[0], "password": saved[1], "totp_secret": saved[2]}
+                    if saved else None)}
 
 
 _last = ""
@@ -129,6 +135,8 @@ async def restore() -> None:
             logger.info("SGI reconectado com a credencial salva.")
         except Exception as exc:  # noqa: BLE001
             logger.warning("SGI: reconexao com a credencial salva falhou: %s", exc)
+            if isinstance(exc, sgi.SgiUnreachable):
+                sgi.set_pending(s["username"], s["password"], s.get("totp_secret"))
 
 
 async def save_loop() -> None:
